@@ -5,3 +5,4 @@ models/*.onnx
 models/*.pt
 data/
 CLAUDE.md
+*:Zone.Identifier
