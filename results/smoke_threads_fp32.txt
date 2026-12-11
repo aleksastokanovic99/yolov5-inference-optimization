@@ -1,0 +1,42 @@
+=== threads=1 ===
+Iterations: 100 (+10 warmup)
+Latency mean: 336.871 ms
+Latency p50:  332.919 ms
+Latency p95:  356.865 ms
+Latency p99:  381.064 ms
+Throughput:   2.96849 img/s
+=== threads=2 ===
+Iterations: 100 (+10 warmup)
+Latency mean: 197.515 ms
+Latency p50:  184.497 ms
+Latency p95:  254.419 ms
+Latency p99:  283.967 ms
+Throughput:   5.0629 img/s
+=== threads=4 ===
+Iterations: 100 (+10 warmup)
+Latency mean: 141.714 ms
+Latency p50:  142.65 ms
+Latency p95:  187.721 ms
+Latency p99:  190.912 ms
+Throughput:   7.05648 img/s
+=== threads=6 ===
+Iterations: 100 (+10 warmup)
+Latency mean: 132.174 ms
+Latency p50:  131.713 ms
+Latency p95:  137.094 ms
+Latency p99:  148.708 ms
+Throughput:   7.56577 img/s
+=== threads=8 ===
+Iterations: 100 (+10 warmup)
+Latency mean: 122.359 ms
+Latency p50:  116.412 ms
+Latency p95:  158.086 ms
+Latency p99:  217.291 ms
+Throughput:   8.17267 img/s
+=== threads=12 ===
+Iterations: 100 (+10 warmup)
+Latency mean: 95.7563 ms
+Latency p50:  89.8671 ms
+Latency p95:  123.895 ms
+Latency p99:  132.276 ms
+Throughput:   10.4432 img/s

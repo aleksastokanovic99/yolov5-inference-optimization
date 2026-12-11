@@ -1,0 +1,7 @@
+venv/
+third_party/
+build/
+models/*.onnx
+models/*.pt
+data/
+CLAUDE.md
