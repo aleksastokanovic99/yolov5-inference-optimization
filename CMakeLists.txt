@@ -43,3 +43,23 @@ target_compile_options(yolo_detect PRIVATE -Wall -Wextra)
 add_executable(yolo_benchmark src/benchmark/benchmark.cpp)
 target_link_libraries(yolo_benchmark PRIVATE yolo_core)
 target_compile_options(yolo_benchmark PRIVATE -Wall -Wextra)
+
+# ---- Part 2: hand-optimized GEMM ------------------------------------------------
+# -O3 -march=native for ALL variants (fair comparison: the compiler may auto-vectorize
+# any of them; the hand-written AVX2 kernel has to beat that, not a crippled -O0 build).
+find_package(OpenMP REQUIRED)
+add_executable(gemm_bench src/gemm/gemm_bench.cpp src/gemm/gemm.cpp)
+target_compile_options(gemm_bench PRIVATE -O3 -march=native -Wall -Wextra)
+target_link_libraries(gemm_bench PRIVATE OpenMP::OpenMP_CXX)
+
+# Optional baseline: OpenBLAS (sudo apt install libopenblas-dev)
+find_library(OPENBLAS_LIB openblas)
+find_path(OPENBLAS_INCLUDE cblas.h PATH_SUFFIXES openblas x86_64-linux-gnu/openblas-pthread)
+if(OPENBLAS_LIB AND OPENBLAS_INCLUDE)
+  message(STATUS "OpenBLAS found: ${OPENBLAS_LIB}")
+  target_compile_definitions(gemm_bench PRIVATE HAVE_OPENBLAS)
+  target_include_directories(gemm_bench PRIVATE ${OPENBLAS_INCLUDE})
+  target_link_libraries(gemm_bench PRIVATE ${OPENBLAS_LIB})
+else()
+  message(STATUS "OpenBLAS not found - gemm_bench built without the OpenBLAS baseline")
+endif()

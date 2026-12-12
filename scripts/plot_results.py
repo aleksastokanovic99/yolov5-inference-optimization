@@ -106,11 +106,41 @@ def plot_batch(data):
     plt.close(fig)
 
 
+def plot_gemm(peak_core_gflops=59.0, cores=6):
+    """Horizontal bars: GFLOPS per GEMM optimization step (results/gemm.csv from gemm_bench)."""
+    path = RESULTS / "gemm.csv"
+    if not path.exists():
+        return False
+    df = pd.read_csv(path)
+    fig, ax = plt.subplots(figsize=(7.5, 0.55 * len(df) + 1.6))
+    ys = list(range(len(df)))[::-1]  # first step on top
+    ax.barh(ys, df.gflops, height=0.62, color=COLORS["fp32"])
+    for y, (g, sp, th) in zip(ys, zip(df.gflops, df.speedup_vs_naive, df.threads)):
+        note = f"{g:.1f} GFLOPS  ({sp:.0f}x)" + (f", {th} threads" if th > 1 else "")
+        ax.text(g + df.gflops.max() * 0.01, y, note, va="center", fontsize=9, color=INK)
+    ax.set_yticks(ys)
+    ax.set_yticklabels(df.variant)
+    ax.grid(axis="y", visible=False)
+    ax.axvline(peak_core_gflops, color=INK_2, linestyle="--", linewidth=1)
+    ax.text(peak_core_gflops, len(df) - 0.35, " 1-core peak", color=INK_2, fontsize=9, va="bottom")
+    ax.set_xlim(0, df.gflops.max() * 1.35)
+    ax.set_xlabel("GFLOPS (higher is better)")
+    n = int(df.N.iloc[0])
+    title(ax, f"SGEMM {n}x{n}: one optimization step at a time",
+          f"Ryzen 5 1600X - FP32 peak ~{peak_core_gflops:.0f} GFLOPS/core, ~{peak_core_gflops * cores:.0f} on {cores} cores")
+    fig.tight_layout()
+    fig.savefig(RESULTS / "gemm_gflops.png")
+    plt.close(fig)
+    return True
+
+
 def main():
     data = load()
     plot_threads(data)
     plot_batch(data)
     print("Wrote results/latency_vs_threads.png, results/throughput_vs_batch.png")
+    if plot_gemm():
+        print("Wrote results/gemm_gflops.png")
 
 
 if __name__ == "__main__":
