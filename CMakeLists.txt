@@ -23,12 +23,23 @@ target_include_directories(ort_smoke_test PRIVATE ${ORT_DIR}/include)
 target_link_libraries(ort_smoke_test PRIVATE ${ORT_LIB})
 target_compile_options(ort_smoke_test PRIVATE -Wall -Wextra)
 
-# Full pipeline: image -> preprocess -> ORT -> postprocess -> annotated image
-add_executable(yolo_detect
-  src/inference/main.cpp
+# Shared pipeline code (preprocess, ORT session wrapper, postprocess) as a static library,
+# so the detector app and the benchmark compile it once and run exactly the same code.
+add_library(yolo_core STATIC
   src/inference/preprocess.cpp
   src/inference/postprocess.cpp
+  src/inference/detector.cpp
 )
-target_include_directories(yolo_detect PRIVATE ${ORT_DIR}/include ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(yolo_detect PRIVATE ${ORT_LIB} ${OpenCV_LIBS})
+target_include_directories(yolo_core PUBLIC src/inference ${ORT_DIR}/include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(yolo_core PUBLIC ${ORT_LIB} ${OpenCV_LIBS})
+target_compile_options(yolo_core PRIVATE -Wall -Wextra)
+
+# Single image: image -> preprocess -> ORT -> postprocess -> annotated image
+add_executable(yolo_detect src/inference/main.cpp)
+target_link_libraries(yolo_detect PRIVATE yolo_core)
 target_compile_options(yolo_detect PRIVATE -Wall -Wextra)
+
+# Per-stage latency / throughput / memory benchmark
+add_executable(yolo_benchmark src/benchmark/benchmark.cpp)
+target_link_libraries(yolo_benchmark PRIVATE yolo_core)
+target_compile_options(yolo_benchmark PRIVATE -Wall -Wextra)
