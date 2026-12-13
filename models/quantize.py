@@ -78,7 +78,7 @@ class YoloCalibrationReader(CalibrationDataReader):
 
 
 def detect_head_nodes_to_exclude(model: onnx.ModelProto):
-    """All nodes of the Detect layer except its Convs (those are safe and worth quantizing)."""
+    """All non-Conv nodes of the Detect layer (its three Convs are controlled by --fp32-detect-convs)."""
     return [n.name for n in model.graph.node
             if n.name.startswith("/model.24/") and n.op_type != "Conv"]
 

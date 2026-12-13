@@ -18,7 +18,8 @@ The project tries to measure before optimizing, check correctness before speed, 
 | Peak RSS, batch 1 | 198 MB | 166 MB |
 
 - **The C++ pipeline is checked against the reference.** It produces the same detections and scores as the official YOLOv5 `detect.py`.
-  Its FP32 mAP matches the published yolov5s numbers (0.568 / 0.374).
+  Separately, the exported FP32 ONNX model reproduces the published yolov5s COCO mAP (0.565 / 0.371 against
+  0.568 / 0.374), measured with the official `val.py` on ONNX Runtime.
 - **INT8 accuracy: the first attempt lost 4.9 mAP points; the final model loses 0.8.** The cause was int16 saturation in the AVX2
   int8 kernel on a CPU without VNNI, fixed with `reduce_range`. The two most sensitive Convs stay in FP32.
   [Details below.](#int8-quantization-the-accuracy-bug-and-its-fix)
@@ -48,13 +49,13 @@ The project tries to measure before optimizing, check correctness before speed, 
 image ──► preprocess ───────────────► ONNX Runtime session ──► postprocess ─────────────────► detections
           letterbox 640x640            YoloDetector::infer()     decode 25200 candidates
           BGR->RGB, /255, HWC->CHW     [N,3,640,640] -> [N,25200,85]   confidence filter
-          (one pass, no copies)                                  undo letterbox, clip
+          (swap + transpose in one pass)                         undo letterbox, clip
                                                                  per-class greedy NMS
 ```
 
 | Component | File | Notes |
 |---|---|---|
-| Preprocess | [`src/inference/preprocess.cpp`](src/inference/preprocess.cpp) | Aspect-preserving letterbox with gray (114) padding, as in YOLOv5 training. Three `cv::Mat` headers point straight into the input tensor in {B,G,R} order, so a single `cv::split` does the channel swap and the HWC->CHW transpose with no intermediate buffers. |
+| Preprocess | [`src/inference/preprocess.cpp`](src/inference/preprocess.cpp) | Aspect-preserving letterbox with gray (114) padding, as in YOLOv5 training. `convertTo` makes one float copy of the image. Then three `cv::Mat` headers point straight into the input tensor in {B,G,R} order, so a single `cv::split` does the channel swap and the HWC->CHW transpose in one pass, writing directly into the tensor. |
 | Session wrapper | [`src/inference/detector.cpp`](src/inference/detector.cpp) | Owns `Ort::Env` and `Ort::Session`, wraps the caller's buffer as a tensor without copying. `ORT_ENABLE_ALL` graph optimizations (constant folding, Conv+activation fusion, QDQ fusion), intra-op threads configurable, inter-op = 1 because the graph has no useful parallel branches. |
 | Postprocess | [`src/inference/postprocess.cpp`](src/inference/postprocess.cpp) | Each of the 25200 rows is `cx, cy, w, h, objectness, 80 class scores`. Early reject on objectness: since `score = obj * cls <= obj`, this skips the 80-class scan for over 99% of rows (measured: 99.0–99.97% on 22 images). Then argmax, undo the letterbox, clip, and per-class greedy NMS (own implementation, IoU 0.45). |
 | Apps | [`src/inference/main.cpp`](src/inference/main.cpp), [`src/benchmark/benchmark.cpp`](src/benchmark/benchmark.cpp) | `yolo_detect` (one image to annotated image) and `yolo_benchmark`. Both link the same `yolo_core` static library, so the benchmark measures exactly the code that produces the detections. |
