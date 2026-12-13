@@ -6,3 +6,5 @@ models/*.pt
 data/
 CLAUDE.md
 results/*.jpg
+!results/example_detections.jpg
+__pycache__/
