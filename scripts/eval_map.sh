@@ -5,7 +5,8 @@
 #   num_images: 0 = all 5000, otherwise the first N images of val2017 (faster, for quick checks)
 #
 # Uses conf 0.001 / IoU 0.6 (standard mAP settings, NOT the 0.25 / 0.45 used for drawing).
-# Results: results/map_<model>.txt
+# Results: results/map_<model>.txt (full set) or results/map_<model>_n<N>.txt (subset).
+# Raw val.py output with live progress: data/val_runs/<model>.log  (tail -f it)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source venv/bin/activate
@@ -21,12 +22,15 @@ if [ "$N" -gt 0 ]; then
     DATA=$ROOT/data/coco/coco_val_sub.yaml
 fi
 
+mkdir -p data/val_runs
 for MODEL in "$@"; do
     NAME=$(basename "$MODEL" .onnx)
+    OUT=results/map_${NAME}.txt
+    [ "$N" -gt 0 ] && OUT=results/map_${NAME}_n${N}.txt
     echo "=== $NAME ==="
     (cd third_party/yolov5 && python val.py --weights "$ROOT/$MODEL" --data "$DATA" \
         --img 640 --batch-size 1 --conf-thres 0.001 --iou-thres 0.6 --task val \
         --project "$ROOT/data/val_runs" --name "$NAME" --exist-ok) 2>&1 \
-        | sed -E 's/\x1b\[K/\n/g; s/\r/\n/g' | grep -E "^ +all |^Speed" \
-        | { echo "      Class  Images  Instances  P  R  mAP50  mAP50-95"; cat; } | tee "results/map_${NAME}.txt"
+        | tee "data/val_runs/${NAME}.log" | sed -E 's/\x1b\[K/\n/g; s/\r/\n/g' | grep -E "^ +all |^Speed" \
+        | { echo "      Class  Images  Instances  P  R  mAP50  mAP50-95"; cat; } | tee "$OUT"
 done

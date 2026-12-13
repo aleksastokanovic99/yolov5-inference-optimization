@@ -3,14 +3,20 @@
 Usage (from repo root, venv active):
     python models/quantize.py --calib-dir data/coco128/images/train2017 \
         --output models/yolov5_int8.onnx [--num 100] [--method minmax|entropy|percentile] [--conv-only]
+        [--no-reduce-range] [--no-fp32-first-conv] [--no-fp32-detect-convs]
+    Plain MinMax baseline (the first, less accurate attempt):
+    python models/quantize.py --output models/yolov5_int8_minmax.onnx \
+        --no-reduce-range --no-fp32-first-conv --no-fp32-detect-convs
 
 Steps:
   1. Pre-process: shape inference + graph optimization (recommended by ORT before quantizing)
   2. Calibration: run ~100 real images through the FP32 model, record activation ranges
   3. Quantize: insert QuantizeLinear/DequantizeLinear (QDQ) pairs with the computed scales;
      weights INT8 per output channel, activations UINT8 per tensor.
-  The Detect head (/model.24/*) except its three 1x1 Convs stays FP32: its final Concat mixes
-  pixel coordinates (0..640) and probabilities (0..1), which one 8-bit scale cannot represent.
+  The Detect head (/model.24/*) always stays FP32: its final Concat mixes pixel coordinates
+  (0..640) and probabilities (0..1), which one 8-bit scale cannot represent. By default the
+  first Conv and the three Detect Convs stay FP32 too (most sensitive to rounding), and
+  weights use reduce_range (7 bit) - see the --help of each flag.
 """
 
 import argparse
@@ -86,6 +92,16 @@ def main():
     ap.add_argument("--method", default="minmax", choices=["minmax", "entropy", "percentile"])
     ap.add_argument("--conv-only", action="store_true",
                     help="quantize only Conv nodes (activations stay FP32 between Convs)")
+    # Defaults below = the best configuration found on COCO val (see README):
+    # MinMax + reduce_range + first/Detect Convs in FP32 -> -1.1 mAP50 vs FP32 (MinMax alone: -6.3).
+    ap.add_argument("--reduce-range", action=argparse.BooleanOptionalAction, default=True,
+                    help="7-bit weights: avoids int16 saturation in the AVX2 (non-VNNI) u8s8 kernel")
+    ap.add_argument("--percentile", type=float, default=99.999,
+                    help="percentile for --method percentile (needs >6 GB RAM for 100 images)")
+    ap.add_argument("--fp32-first-conv", action=argparse.BooleanOptionalAction, default=True,
+                    help="keep the first Conv (raw pixels in) in FP32")
+    ap.add_argument("--fp32-detect-convs", action=argparse.BooleanOptionalAction, default=True,
+                    help="keep the three Detect-head Convs (raw logits out) in FP32")
     args = ap.parse_args()
 
     # 1. Pre-process (symbolic shape inference + ORT graph optimizations)
@@ -106,7 +122,14 @@ def main():
               "percentile": CalibrationMethod.Percentile}[args.method]
 
     exclude = detect_head_nodes_to_exclude(model)
-    print(f"Excluding {len(exclude)} Detect-head nodes from quantization")
+    convs = [n.name for n in model.graph.node if n.op_type == "Conv"]
+    if args.fp32_first_conv:
+        exclude.append(convs[0])
+    if args.fp32_detect_convs:
+        exclude += [c for c in convs if c.startswith("/model.24/")]
+    print(f"Keeping {len(exclude)} nodes in FP32 (Detect head"
+          f"{', first Conv' if args.fp32_first_conv else ''}"
+          f"{', Detect Convs' if args.fp32_detect_convs else ''})")
 
     # 3. Quantize
     quantize_static(
@@ -120,6 +143,8 @@ def main():
         calibrate_method=method,
         op_types_to_quantize=["Conv"] if args.conv_only else None,
         nodes_to_exclude=exclude,
+        reduce_range=args.reduce_range,
+        extra_options={"CalibPercentile": args.percentile},
     )
     os.remove(prep_path)
 
