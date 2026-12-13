@@ -22,5 +22,11 @@ void gemmTiled(const float* A, const float* B, float* C, int N);
 //    inside a cache-blocked loop nest. Each loaded B vector is reused for 4 rows of A.
 void gemmAvx2(const float* A, const float* B, float* C, int N);
 
-// 5. Same kernel, rows of C split across threads with OpenMP (no shared writes -> no locks).
+// 5. Same kernel, but each KC x NC block of B is first copied ("packed") into contiguous
+//    KC x 16 panels. Fixes cache-set aliasing when N is a power of two (B rows 4 KiB apart
+//    all map to the same L1 set) and makes the kernel's B reads purely sequential.
+void gemmAvx2Packed(const float* A, const float* B, float* C, int N);
+
+// 6. Packed kernel + OpenMP: threads pack each B block together, then split the rows of C
+//    (no shared writes -> no locks; two barriers per block).
 void gemmAvx2OpenMP(const float* A, const float* B, float* C, int N);

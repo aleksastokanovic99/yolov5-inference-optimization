@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace {
 
@@ -17,14 +18,17 @@ constexpr int NC = 256;
 constexpr int MR = 4;   // micro-kernel rows    (4 rows of A broadcast)
 constexpr int NR = 16;  // micro-kernel columns (2 YMM registers of 8 floats)
 
-// C[i..i+3][j..j+15] += A[i..i+3][k0..k1) * B[k0..k1)[j..j+15]
+// C[0..3][0..15] += A[0..3][0..kc) * B[0..kc)[0..15]
+//   a: first row of the A sliver (row stride lda), b: first row of the B sliver (row stride ldb)
+//   c: top-left of the C tile (row stride ldc)
+// Unpacked B: ldb = N. Packed B: ldb = 16 (the sliver is one contiguous KC x 16 panel).
 // 8 accumulators + 2 B vectors + 1 broadcast = 11 of the 16 YMM registers.
-inline void microKernel4x16(const float* A, const float* B, float* C, int N, int i, int j,
-                            int k0, int k1) {
-    float* c0 = C + (i + 0) * N + j;
-    float* c1 = C + (i + 1) * N + j;
-    float* c2 = C + (i + 2) * N + j;
-    float* c3 = C + (i + 3) * N + j;
+inline void microKernel4x16(const float* a, int lda, const float* b, int ldb, float* c, int ldc,
+                            int kc) {
+    float* c0 = c;
+    float* c1 = c + ldc;
+    float* c2 = c + 2 * ldc;
+    float* c3 = c + 3 * ldc;
 
     // Load the C tile once, accumulate in registers for the whole k range, store once
     __m256 c00 = _mm256_loadu_ps(c0), c01 = _mm256_loadu_ps(c0 + 8);
@@ -32,28 +36,28 @@ inline void microKernel4x16(const float* A, const float* B, float* C, int N, int
     __m256 c20 = _mm256_loadu_ps(c2), c21 = _mm256_loadu_ps(c2 + 8);
     __m256 c30 = _mm256_loadu_ps(c3), c31 = _mm256_loadu_ps(c3 + 8);
 
-    const float* a0 = A + (i + 0) * N;
-    const float* a1 = A + (i + 1) * N;
-    const float* a2 = A + (i + 2) * N;
-    const float* a3 = A + (i + 3) * N;
+    const float* a0 = a;
+    const float* a1 = a + lda;
+    const float* a2 = a + 2 * lda;
+    const float* a3 = a + 3 * lda;
 
-    for (int k = k0; k < k1; ++k) {
-        const float* b = B + k * N + j;
+    for (int k = 0; k < kc; ++k) {
         const __m256 b0 = _mm256_loadu_ps(b);      // B[k][j..j+7]
         const __m256 b1 = _mm256_loadu_ps(b + 8);  // B[k][j+8..j+15]
+        b += ldb;
 
-        __m256 a = _mm256_broadcast_ss(a0 + k);    // A[i][k] in all 8 lanes
-        c00 = _mm256_fmadd_ps(a, b0, c00);         // c += a * b, one instruction (FMA)
-        c01 = _mm256_fmadd_ps(a, b1, c01);
-        a = _mm256_broadcast_ss(a1 + k);
-        c10 = _mm256_fmadd_ps(a, b0, c10);
-        c11 = _mm256_fmadd_ps(a, b1, c11);
-        a = _mm256_broadcast_ss(a2 + k);
-        c20 = _mm256_fmadd_ps(a, b0, c20);
-        c21 = _mm256_fmadd_ps(a, b1, c21);
-        a = _mm256_broadcast_ss(a3 + k);
-        c30 = _mm256_fmadd_ps(a, b0, c30);
-        c31 = _mm256_fmadd_ps(a, b1, c31);
+        __m256 av = _mm256_broadcast_ss(a0 + k);   // A[i][k] in all 8 lanes
+        c00 = _mm256_fmadd_ps(av, b0, c00);        // c += a * b, one instruction (FMA)
+        c01 = _mm256_fmadd_ps(av, b1, c01);
+        av = _mm256_broadcast_ss(a1 + k);
+        c10 = _mm256_fmadd_ps(av, b0, c10);
+        c11 = _mm256_fmadd_ps(av, b1, c11);
+        av = _mm256_broadcast_ss(a2 + k);
+        c20 = _mm256_fmadd_ps(av, b0, c20);
+        c21 = _mm256_fmadd_ps(av, b1, c21);
+        av = _mm256_broadcast_ss(a3 + k);
+        c30 = _mm256_fmadd_ps(av, b0, c30);
+        c31 = _mm256_fmadd_ps(av, b1, c31);
     }
 
     _mm256_storeu_ps(c0, c00); _mm256_storeu_ps(c0 + 8, c01);
@@ -62,17 +66,15 @@ inline void microKernel4x16(const float* A, const float* B, float* C, int N, int
     _mm256_storeu_ps(c3, c30); _mm256_storeu_ps(c3 + 8, c31);
 }
 
-// Blocked loop nest for rows [iBegin, iEnd) of C
-void avx2Rows(const float* A, const float* B, float* C, int N, int iBegin, int iEnd) {
-    for (int kk = 0; kk < N; kk += KC) {
-        const int kEnd = std::min(kk + KC, N);
-        for (int jj = 0; jj < N; jj += NC) {
-            const int jEnd = std::min(jj + NC, N);
-            for (int i = iBegin; i < iEnd; i += MR) {
-                for (int j = jj; j < jEnd; j += NR) {
-                    microKernel4x16(A, B, C, N, i, j, kk, kEnd);
-                }
-            }
+// Copy the B block [kk, kk+kc) x [jj, jj+nc) into Bp as consecutive KC x 16 panels:
+//   panel p holds columns jj+16p .. jj+16p+15, row after row (16 contiguous floats per k).
+// The micro-kernel then reads Bp strictly sequentially instead of jumping N floats per k.
+void packB(const float* B, int N, int kk, int kc, int jj, int nc, float* Bp) {
+    for (int p = 0; p < nc / NR; ++p) {
+        const float* src = B + kk * N + jj + p * NR;
+        float* dst = Bp + p * kc * NR;
+        for (int k = 0; k < kc; ++k) {
+            std::memcpy(dst + k * NR, src + k * N, NR * sizeof(float));
         }
     }
 }
@@ -130,15 +132,63 @@ void gemmTiled(const float* A, const float* B, float* C, int N) {
 
 void gemmAvx2(const float* A, const float* B, float* C, int N) {
     zero(C, N);
-    avx2Rows(A, B, C, N, 0, N);
+    for (int kk = 0; kk < N; kk += KC) {
+        const int kc = std::min(KC, N - kk);
+        for (int jj = 0; jj < N; jj += NC) {
+            const int nc = std::min(NC, N - jj);
+            for (int i = 0; i < N; i += MR) {
+                for (int j = jj; j < jj + nc; j += NR) {
+                    // B read in place: consecutive k rows are N floats apart
+                    microKernel4x16(A + i * N + kk, N, B + kk * N + j, N, C + i * N + j, N, kc);
+                }
+            }
+        }
+    }
+}
+
+void gemmAvx2Packed(const float* A, const float* B, float* C, int N) {
+    zero(C, N);
+    std::vector<float> Bp(KC * NC);
+    for (int kk = 0; kk < N; kk += KC) {
+        const int kc = std::min(KC, N - kk);
+        for (int jj = 0; jj < N; jj += NC) {
+            const int nc = std::min(NC, N - jj);
+            packB(B, N, kk, kc, jj, nc, Bp.data());  // cost O(kc*nc), reused N/4 times below
+            for (int i = 0; i < N; i += MR) {
+                for (int j = jj; j < jj + nc; j += NR) {
+                    const float* panel = Bp.data() + (j - jj) * kc;  // panel (j-jj)/16, KC*16 floats each
+                    microKernel4x16(A + i * N + kk, N, panel, NR, C + i * N + j, N, kc);
+                }
+            }
+        }
+    }
 }
 
 void gemmAvx2OpenMP(const float* A, const float* B, float* C, int N) {
     zero(C, N);
-    // Each thread owns a band of 64 rows of C: no two threads write the same memory.
-    constexpr int ROWS = 64;
-#pragma omp parallel for schedule(static)
-    for (int i0 = 0; i0 < N; i0 += ROWS) {
-        avx2Rows(A, B, C, N, i0, std::min(i0 + ROWS, N));
+#pragma omp parallel
+    {
+        // Every thread packs its OWN copy of each B block (6x the packing work, which is
+        // O(N^2) vs O(N^3) compute) instead of sharing one buffer. Sharing needed two
+        // barriers per block and bounced cache lines between the two CCX clusters of
+        // Zen 1 - measured slower with 6 threads than with 3.
+        std::vector<float> Bp(KC * NC);
+        for (int kk = 0; kk < N; kk += KC) {
+            const int kc = std::min(KC, N - kk);
+            for (int jj = 0; jj < N; jj += NC) {
+                const int nc = std::min(NC, N - jj);
+                packB(B, N, kk, kc, jj, nc, Bp.data());
+
+                // static schedule + same trip count -> every thread gets the SAME rows of C
+                // in every block, so no barrier is needed between blocks (nowait)
+#pragma omp for schedule(static) nowait
+                for (int i = 0; i < N; i += MR) {
+                    for (int j = jj; j < jj + nc; j += NR) {
+                        const float* panel = Bp.data() + (j - jj) * kc;
+                        microKernel4x16(A + i * N + kk, N, panel, NR, C + i * N + j, N, kc);
+                    }
+                }
+            }
+        }
     }
 }

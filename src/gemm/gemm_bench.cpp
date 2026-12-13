@@ -87,7 +87,8 @@ int main(int argc, char* argv[]) {
         {"reorder (i-k-j)", gemmReorder, false},
         {"tiled 64x64", gemmTiled, false},
         {"AVX2+FMA 4x16", gemmAvx2, false},
-        {"AVX2+FMA+OpenMP", gemmAvx2OpenMP, true},
+        {"AVX2 + packed B", gemmAvx2Packed, false},
+        {"packed + OpenMP", gemmAvx2OpenMP, true},
     };
 #ifdef HAVE_OPENBLAS
     variants.push_back({"OpenBLAS sgemm",
