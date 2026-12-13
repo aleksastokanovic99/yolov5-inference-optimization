@@ -45,6 +45,11 @@ def title(ax, text, sub):
 
 def plot_threads(data):
     fig, ax = plt.subplots(figsize=(7.5, 4.5))
+    # End-of-line labels: the higher line's label goes up, the lower one's down (no overlap)
+    ends = {v: df[df.batch == 1].sort_values("threads").drop_duplicates("threads").infer_p50_ms.iloc[-1]
+            for v, df in data.items()}
+    order = sorted(ends, key=ends.get)
+    dy = {v: (i - (len(order) - 1) / 2) * 14 for i, v in enumerate(order)}
     for variant, df in data.items():
         d = df[df.batch == 1].drop_duplicates("threads", keep="first").sort_values("threads")
         c = COLORS[variant]
@@ -53,7 +58,7 @@ def plot_threads(data):
                 markeredgecolor="white", markeredgewidth=2)
         last = d.iloc[-1]
         ax.annotate(f"{LABELS[variant]}  {last.infer_p50_ms:.0f} ms", (last.threads, last.infer_p50_ms),
-                    xytext=(8, 0), textcoords="offset points", va="center", color=INK, fontsize=10)
+                    xytext=(8, dy[variant]), textcoords="offset points", va="center", color=INK, fontsize=10)
 
     # Ideal linear scaling from the FP32 single-thread point
     if "fp32" in data:
@@ -116,14 +121,15 @@ def plot_gemm(peak_core_gflops=59.0, cores=6):
     ys = list(range(len(df)))[::-1]  # first step on top
     ax.barh(ys, df.gflops, height=0.62, color=COLORS["fp32"])
     for y, (g, sp, th) in zip(ys, zip(df.gflops, df.speedup_vs_naive, df.threads)):
-        note = f"{g:.1f} GFLOPS  ({sp:.0f}x)" + (f", {th} threads" if th > 1 else "")
+        note = f"{g:.1f}  ({sp:.0f}x)" + (f", {th} threads" if th > 1 else "")
         ax.text(g + df.gflops.max() * 0.01, y, note, va="center", fontsize=9, color=INK)
     ax.set_yticks(ys)
     ax.set_yticklabels(df.variant)
     ax.grid(axis="y", visible=False)
     ax.axvline(peak_core_gflops, color=INK_2, linestyle="--", linewidth=1)
-    ax.text(peak_core_gflops, len(df) - 0.35, " 1-core peak", color=INK_2, fontsize=9, va="bottom")
-    ax.set_xlim(0, df.gflops.max() * 1.35)
+    ax.text(peak_core_gflops, -0.75, " 1-core peak", color=INK_2, fontsize=9, va="center")
+    ax.set_ylim(-1.1, len(df) - 0.4)
+    ax.set_xlim(0, df.gflops.max() * 1.55)
     ax.set_xlabel("GFLOPS (higher is better)")
     n = int(df.N.iloc[0])
     title(ax, f"SGEMM {n}x{n}: one optimization step at a time",
